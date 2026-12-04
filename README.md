@@ -98,6 +98,16 @@ and `--pattern GLOB` restricts a run to one session's mdocs (default `*.mdoc`).
 
 #### Adding a second session (grid) to an existing project
 
+> **Recommendation: preprocess each session in its own project directory** (own
+> `frames/`, own `aretomo3_project.json`, own AreTomo3 output) and merge afterwards
+> in RELION. Gain orientation, dose, pixel-size checks and `run-aretomo3` records are
+> per session, and `run-aretomo3 --cmd 0` re-registers `input_stacks` from a single
+> output folder, so one project holding two sessions gets awkward. Keep tomogram names
+> unique across sessions with `rename-ts --start N` (e.g. session 2 from `--start 173`).
+> The multi-grid options below (`--pattern`, skipping already-linked originals,
+> per-grid `--n-lamellae`) are only needed if you deliberately keep several sessions
+> in one project; they are optional and may become unnecessary.
+
 Session mdoc names often collide (`Position_1.mdoc` in both). Copy the new
 session's mdocs in with a unique prefix, link its movies, then number it after
 the first session:
