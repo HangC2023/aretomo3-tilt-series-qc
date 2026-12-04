@@ -532,6 +532,25 @@ def _process_ts(ts_name: str, input_dir: Path, cmd0_dir: Path,
         print(f'  WARNING: {ts_name}: no --ctf-handedness-dir given -- rlnTomoHand = '
               f'{ctf_hand_val} taken from AreTomo3\'s raw CTF file, unvalidated')
 
+    # TODO (2026-11-15, bi38262-30-akinetes): this --tomogram-suffix lookup only
+    # ever checks input_dir (the AreTomo3 --input dir) for '{ts_name}{suffix}',
+    # and assumes whatever it finds there is THE volume particle coordinates
+    # were actually picked against. That assumption broke on bi38262-30-akinetes:
+    # the real picking volume (pytom-ribo-auto's own further-resampled output,
+    # e.g. ts-003_resampled_Vol.mrc at 10.00 A/px) lives in a separate directory
+    # (pytom_ribo_auto_70S_picked/staged/), not alongside --input, so the default
+    # suffix found nothing (FileNotFound, silently left unset). Pointing
+    # --tomogram-suffix at the AreTomo3 native '_Vol.mrc' in input_dir instead
+    # "works" in that the file exists, but it's a DIFFERENT pixel size/box than
+    # the actual picking volume (bin6 ~9.78 A/px vs pytom's further-resampled
+    # 10.00 A/px) -- same underlying alignment/frame, but not guaranteed to be
+    # numerically identical to what picking used, so silently wiring it in here
+    # risks a subtle box/binning mismatch rather than fixing one. Need a real
+    # way to point this at the picking tool's own resampled-volume directory
+    # (with its own per-TS apix read from that file, not assumed from --input),
+    # not just a filename suffix guess inside --input. Not fixed yet -- picked
+    # up mid-investigation while fixing bi38262-30-akinetes's relion5_project;
+    # see [[project_aretomo_relion5convert_tiltcor_bug]] memory for context.
     vol_path = input_dir / f'{ts_name}{tomogram_suffix}' if tomogram_suffix else None
     vol_geom = _read_aretomo_volume_geometry(vol_path, pix_size) if vol_path else None
     if tomogram_suffix and vol_geom is None:
