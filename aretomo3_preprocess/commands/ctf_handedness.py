@@ -237,6 +237,18 @@ def _parse_testinv_stdout(text: str) -> dict:
 # Running ctfplotter
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _set_qt_platform(env):
+    """
+    ctfplotter needs a Qt platform plugin.  Default is 'offscreen' (headless,
+    DISPLAY removed).  Hosts without an offscreen plugin can set
+    CTFPLOTTER_QT_PLATFORM=xcb to use the real X display instead (needs DISPLAY).
+    """
+    platform = os.environ.get('CTFPLOTTER_QT_PLATFORM', 'offscreen')
+    env['QT_QPA_PLATFORM'] = platform
+    if platform == 'offscreen':
+        env.pop('DISPLAY', None)
+
+
 def _run_testinv(ctfplotter_bin, st_path, tlt_path, aangle, apix_A, scan_lo, scan_hi,
                   work_dir, env, kv, cs, ac, timeout):
     # tlt_path (-angleFn) is the IMOD-format .tlt file from _Imod/ -- its
@@ -255,8 +267,7 @@ def _run_testinv(ctfplotter_bin, st_path, tlt_path, aangle, apix_A, scan_lo, sca
         '-defFn', str(work_dir / 'testinv.defocus'), '-testInv', '0',
     ]
     env = dict(env)
-    env['QT_QPA_PLATFORM'] = 'offscreen'
-    env.pop('DISPLAY', None)
+    _set_qt_platform(env)
     ret = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=timeout)
     return ret, cmd
 
@@ -297,8 +308,7 @@ def _run_side_autofit(ctfplotter_bin, half_path, tlt_path, apix_A, bin_factor,
         '-defFn', str(def_path),
     ]
     env = dict(env)
-    env['QT_QPA_PLATFORM'] = 'offscreen'
-    env.pop('DISPLAY', None)
+    _set_qt_platform(env)
     ret = subprocess.run(cmd, cwd=work_dir, env=env, capture_output=True, text=True, timeout=timeout)
     if ret.returncode != 0 or not def_path.exists():
         raise RuntimeError(f'ctfplotter ({side} autofit) failed: {ret.stderr.strip()[-500:]}')
