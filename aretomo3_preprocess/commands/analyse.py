@@ -2038,8 +2038,46 @@ def _base_position_label(original_path_str):
     return stem
 
 
+def _cluster_per_grid(X, ts_names, n_lamellae, ts_to_grid):
+    """
+    K-means on stage X-Y, run separately for each grid/session.
+
+    Stage coordinates are only comparable within one grid (a different
+    session/grid has its own stage frame), so clustering across grids would
+    mix unrelated positions.  n_lamellae is an int (single grid) or a list
+    with one count per grid, in ascending grid-number order.  Returns
+    (cluster_ids, n_clusters, grid_of_ts); lamella ids are globally unique
+    (grid 2's ids continue after grid 1's).
+    """
+    import numpy as np
+    from sklearn.cluster import KMeans
+    import warnings as _warnings
+
+    grid_of = [int(ts_to_grid.get(ts, 1)) for ts in ts_names]
+    grids = sorted(set(grid_of))
+    counts = [n_lamellae] if isinstance(n_lamellae, int) else list(n_lamellae)
+    if len(counts) != len(grids):
+        raise ValueError(f'--n-lamellae needs one value per grid: got '
+                         f'{len(counts)} for {len(grids)} grid(s) {grids}')
+    cluster_ids = np.zeros(len(ts_names), dtype=int)
+    offset = 0
+    for g, k in zip(grids, counts):
+        idx = [i for i, gi in enumerate(grid_of) if gi == g]
+        if k > 1 and len(idx) >= k:
+            km = KMeans(n_clusters=k, random_state=42, n_init=10)
+            with _warnings.catch_warnings():
+                _warnings.simplefilter('ignore')
+                cluster_ids[idx] = km.fit_predict(X[idx]) + offset
+            print(f'  K-means grid {g} ({k} clusters, {len(idx)} TS)')
+            offset += k
+        else:
+            cluster_ids[idx] = offset
+            offset += 1
+    return cluster_ids, offset, grid_of
+
+
 def plot_stage_positions(all_ts, out_dir, n_lamellae=None, lookup=None,
-                         cluster_ids_override=None):
+                         cluster_ids_override=None, ts_to_grid=None):
     """
     Scatter plots of stage X-Y positions from mdoc data.
 
@@ -2106,20 +2144,17 @@ def plot_stage_positions(all_ts, out_dir, n_lamellae=None, lookup=None,
             [cluster_ids_override.get(ts, 0) for ts in ts_names], dtype=int)
         n_clusters = int(cluster_ids.max()) + 1 if n > 0 else 1
         print(f'  Reused previous lamellae assignments ({n_clusters} lamellae, {n} TS)')
-    elif n_lamellae is not None and n_lamellae > 1 and n >= n_lamellae:
+    elif n_lamellae is not None and (isinstance(n_lamellae, list) or n_lamellae > 1):
         try:
-            from sklearn.cluster import KMeans
-            import warnings as _warnings
-            km = KMeans(n_clusters=n_lamellae, random_state=42, n_init=10)
-            with _warnings.catch_warnings():
-                _warnings.simplefilter('ignore')
-                t0 = time.time()
-                cluster_ids = km.fit_predict(X)
-                t1 = time.time()
-            n_clusters = n_lamellae
-            print(f'  K-means ({n_lamellae} clusters, {n} TS): {t1 - t0:.1f} s')
+            t0 = time.time()
+            cluster_ids, n_clusters, _ = _cluster_per_grid(
+                X, ts_names, n_lamellae, ts_to_grid or {})
+            print(f'  K-means total: {n_clusters} lamellae, {n} TS, '
+                  f'{time.time() - t0:.1f} s')
         except ImportError:
             print('  WARNING: scikit-learn not installed — K-means clustering skipped')
+
+    grid_of_ts = [int((ts_to_grid or {}).get(ts, 1)) for ts in ts_names]
 
     cmap = plt.colormaps.get_cmap('tab10')
 
@@ -2137,11 +2172,11 @@ def plot_stage_positions(all_ts, out_dir, n_lamellae=None, lookup=None,
     csv_path = out_dir / 'lamella_positions.csv'
     with open(csv_path, 'w', newline='') as fh:
         writer = csv.writer(fh)
-        writer.writerow(['ts_name', 'original_path', 'base_position', 'lamella'])
-        rows = sorted(zip(ts_names, base_labels, cluster_ids),
+        writer.writerow(['ts_name', 'original_path', 'base_position', 'lamella', 'grid'])
+        rows = sorted(zip(ts_names, base_labels, cluster_ids, grid_of_ts),
                       key=lambda r: (int(r[2]), r[0]))
-        for ts, base, c in rows:
-            writer.writerow([ts, original_paths.get(ts, ''), base, int(c) + 1])
+        for ts, base, c, g in rows:
+            writer.writerow([ts, original_paths.get(ts, ''), base, int(c) + 1, g])
     print(f'  Lamella CSV     : {csv_path}')
 
     output_entries = []
@@ -2384,8 +2419,11 @@ def add_parser(subparsers):
                         'PixelSpacing; mismatch aborts unless --force.')
     p.add_argument('--force', action='store_true',
                    help='Run despite a --angpix vs project.json PixelSpacing mismatch')
-    p.add_argument('--n-lamellae', '-n', type=int, default=None,
-                   help='Expected number of lamellae on the grid.  When set, '
+    p.add_argument('--n-lamellae', '-n', type=int, nargs='+', default=None,
+                   help='Expected number of lamellae, ONE VALUE PER GRID when the '
+                        'project has several (rename-ts grids, ascending), e.g. '
+                        '-n 12 9.  K-means runs separately per grid because stage '
+                        'coordinates are only comparable within a grid.  When set, '
                         'K-means clustering is applied to the stage X-Y '
                         'positions and lamella groups are colour-coded in the '
                         'stage position scatter plot (requires scikit-learn).')
@@ -2918,6 +2956,7 @@ def run(args):
             n_lamellae           = args.n_lamellae,
             lookup               = stage_lookup or None,
             cluster_ids_override = cluster_ids_override,
+            ts_to_grid           = _proj.get('rename_ts', {}).get('ts_to_grid', {}),
         )
     else:
         stage_entries, lamella_stats = [], {}

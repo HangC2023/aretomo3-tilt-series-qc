@@ -22,9 +22,9 @@ from aretomo3_preprocess.shared import project_json as pj
 from aretomo3_preprocess.commands.rename_ts import run
 
 
-def _args(input_dir, start=1, digits=None, dry_run=False):
+def _args(input_dir, start=1, digits=None, dry_run=False, pattern='*.mdoc'):
     return argparse.Namespace(input=str(input_dir), start=start, digits=digits,
-                              dry_run=dry_run)
+                              dry_run=dry_run, pattern=pattern)
 
 
 def _make_mdocs(in_dir: Path, names):
@@ -58,7 +58,9 @@ def test_collision_exits_cleanly_no_partial_symlinks(isolated_project, capsys):
 
     # Pre-create a colliding target for the SECOND planned symlink (ts-2.mdoc)
     # -- simulates a partially-completed prior run at --start 1.
-    (in_dir / 'ts-2.mdoc').symlink_to((in_dir / 'Position_2.mdoc').resolve())
+    # (points at an unrelated file, so Position_2 itself is NOT 'already linked')
+    (in_dir / 'stale.txt').write_text('x')
+    (in_dir / 'ts-2.mdoc').symlink_to((in_dir / 'stale.txt').resolve())
 
     with pytest.raises(SystemExit) as exc_info:
         run(_args(in_dir, start=1))
@@ -81,8 +83,9 @@ def test_collision_message_lists_all_conflicts(isolated_project, capsys):
     in_dir = isolated_project / 'frames'
     in_dir.mkdir()
     _make_mdocs(in_dir, ['Position_1.mdoc', 'Position_2.mdoc'])
-    (in_dir / 'ts-1.mdoc').symlink_to((in_dir / 'Position_1.mdoc').resolve())
-    (in_dir / 'ts-2.mdoc').symlink_to((in_dir / 'Position_2.mdoc').resolve())
+    (in_dir / 'stale.txt').write_text('x')
+    (in_dir / 'ts-1.mdoc').symlink_to((in_dir / 'stale.txt').resolve())
+    (in_dir / 'ts-2.mdoc').symlink_to((in_dir / 'stale.txt').resolve())
 
     with pytest.raises(SystemExit):
         run(_args(in_dir, start=1))
@@ -101,20 +104,19 @@ def test_no_collision_past_start_succeeds(isolated_project):
     _make_mdocs(in_dir, ['Position_1.mdoc', 'Position_2.mdoc'])
     (in_dir / 'ts-1.mdoc').symlink_to((in_dir / 'Position_1.mdoc').resolve())
 
-    # Position_1.mdoc is now a symlink target's source but Position_1.mdoc
-    # itself is still a real file (not a symlink) so it's still globbed --
-    # use a fresh start past ts-1 to avoid the real collision at ts-1.
+    # Position_1 is already linked (ts-1) so it is skipped; only Position_2 is new.
     run(_args(in_dir, start=5))
 
-    assert (in_dir / 'ts-5.mdoc').is_symlink()
-    assert (in_dir / 'ts-6.mdoc').is_symlink()
+    assert (in_dir / 'ts-5.mdoc').resolve().name == 'Position_2.mdoc'
+    assert not (in_dir / 'ts-6.mdoc').exists()
 
 
 def test_dry_run_does_not_check_or_create(isolated_project):
     in_dir = isolated_project / 'frames'
     in_dir.mkdir()
     _make_mdocs(in_dir, ['Position_1.mdoc'])
-    (in_dir / 'ts-1.mdoc').symlink_to((in_dir / 'Position_1.mdoc').resolve())
+    (in_dir / 'stale.txt').write_text('x')
+    (in_dir / 'ts-1.mdoc').symlink_to((in_dir / 'stale.txt').resolve())
 
     # dry-run must not raise/exit even though ts-1.mdoc already exists --
     # it never touches disk.
@@ -198,3 +200,53 @@ def test_explicit_digits_always_wins(isolated_project):
     run(_args(grid2_dir, start=200, digits=5))  # explicit override
 
     assert (grid2_dir / 'ts-00200.mdoc').is_symlink()
+
+
+def test_pattern_selects_only_matching_mdocs(isolated_project):
+    in_dir = isolated_project / 'frames'
+    in_dir.mkdir()
+    _make_mdocs(in_dir, ['Position_1.mdoc', 'S2-Position_1.mdoc', 'S2-Position_2.mdoc'])
+
+    run(_args(in_dir, start=10, pattern='S2-*.mdoc'))
+
+    links = sorted(p.name for p in in_dir.glob('ts-*.mdoc'))
+    assert links == ['ts-10.mdoc', 'ts-11.mdoc']
+    assert (in_dir / 'ts-10.mdoc').resolve().name == 'S2-Position_1.mdoc'
+
+
+def test_second_session_in_same_folder_skips_already_linked(isolated_project, capsys):
+    in_dir = isolated_project / 'frames'
+    in_dir.mkdir()
+    _make_mdocs(in_dir, ['Position_1.mdoc', 'Position_2.mdoc'])
+    run(_args(in_dir, start=1))                       # grid 1
+    _make_mdocs(in_dir, ['S2-Position_1.mdoc', 'S2-Position_2.mdoc', 'S2-Position_3.mdoc'])
+
+    # Even WITHOUT a pattern, grid 1's originals must not be re-linked
+    run(_args(in_dir, start=3))                       # grid 2
+
+    assert (in_dir / 'ts-3.mdoc').resolve().name == 'S2-Position_1.mdoc'
+    assert (in_dir / 'ts-5.mdoc').resolve().name == 'S2-Position_3.mdoc'
+    assert len(list(in_dir.glob('ts-*.mdoc'))) == 5
+    proj = pj.load()['rename_ts']
+    assert proj['ts_to_grid']['ts-1'] == 1 and proj['ts_to_grid']['ts-3'] == 2
+    assert 'Skipping 2 mdoc(s) already linked' in capsys.readouterr().out
+
+
+def test_rerun_with_nothing_new_exits_cleanly(isolated_project, capsys):
+    in_dir = isolated_project / 'frames'
+    in_dir.mkdir()
+    _make_mdocs(in_dir, ['Position_1.mdoc'])
+    run(_args(in_dir))
+    with pytest.raises(SystemExit) as e:
+        run(_args(in_dir, start=2))
+    assert e.value.code == 1
+    assert len(list(in_dir.glob('ts-*.mdoc'))) == 1
+
+
+def test_pattern_matching_nothing_exits(isolated_project):
+    in_dir = isolated_project / 'frames'
+    in_dir.mkdir()
+    _make_mdocs(in_dir, ['Position_1.mdoc'])
+    with pytest.raises(SystemExit):
+        run(_args(in_dir, pattern='S2-*.mdoc'))
+    assert not list(in_dir.glob('ts-*.mdoc'))

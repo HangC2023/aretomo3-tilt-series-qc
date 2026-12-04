@@ -48,6 +48,11 @@ def add_parser(subparsers):
     )
     p.add_argument('--input', '-i', default='frames',
                    help='Directory containing *.mdoc files (default: frames)')
+    p.add_argument('--pattern', default='*.mdoc', metavar='GLOB',
+                   help="Glob (relative to --input) selecting the mdocs of THIS "
+                        "session/grid, e.g. 'S2-*.mdoc' (default: *.mdoc). "
+                        "Originals already linked by an existing ts-*.mdoc "
+                        "symlink are always skipped.")
     p.add_argument('--start', type=int, default=1,
                    help='Starting number for ts-XXXX naming (default: 1)')
     p.add_argument('--digits', type=int, default=None,
@@ -64,11 +69,20 @@ def run(args):
         print(f'Error: {in_dir} is not a directory')
         sys.exit(1)
 
-    # Glob all .mdoc files; skip existing symlinks (e.g. ts-*.mdoc from a previous run)
-    mdoc_files = sorted(p for p in in_dir.glob('*.mdoc') if not p.is_symlink())
+    # Select mdocs by --pattern; skip symlinks (ts-*.mdoc from earlier runs) AND
+    # any original that an existing symlink in this directory already points to
+    # (e.g. an earlier grid's Position_*.mdoc), so a second session can be
+    # added to a folder that already holds numbered earlier sessions.
+    pattern = getattr(args, 'pattern', None) or '*.mdoc'
+    already_linked = {p.resolve() for p in in_dir.glob('*.mdoc') if p.is_symlink()}
+    candidates = sorted(p for p in in_dir.glob(pattern) if not p.is_symlink())
+    mdoc_files = [p for p in candidates if p.resolve() not in already_linked]
+    n_skipped = len(candidates) - len(mdoc_files)
+    if n_skipped:
+        print(f'Skipping {n_skipped} mdoc(s) already linked by a ts-*.mdoc symlink')
 
     if not mdoc_files:
-        print(f'No .mdoc files found in {in_dir}')
+        print(f'No unlinked mdoc files matching {pattern!r} found in {in_dir}')
         sys.exit(1)
 
     n = len(mdoc_files)
