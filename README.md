@@ -92,7 +92,45 @@ aretomo3-preprocess rename-ts --input frames --dry-run
 aretomo3-preprocess rename-ts --input frames
 ```
 
-For multi-session datasets use `--start N` to offset numbering and avoid collisions.
+Each `rename-ts` run records one **grid** (session) in `aretomo3_project.json`.
+Originals already linked by an existing `ts-*.mdoc` symlink are always skipped,
+and `--pattern GLOB` restricts a run to one session's mdocs (default `*.mdoc`).
+
+#### Adding a second session (grid) to an existing project
+
+Session mdoc names often collide (`Position_1.mdoc` in both). Copy the new
+session's mdocs in with a unique prefix, link its movies, then number it after
+the first session:
+
+```bash
+# movies: symlinks (movie names do not collide between sessions)
+find /path/to/session2/raw -maxdepth 1 -name '*_fractions.tiff' -print0 \
+  | xargs -0 ln -s -t frames/
+
+# mdocs: prefix with a HYPHEN, not an underscore (see note below)
+for f in /path/to/session2/raw/Position_*.mdoc; do
+    cp -p "$f" frames/S2-$(basename "$f"); done
+
+aretomo3-preprocess validate-mdoc frames/S2-Position_*.mdoc --calibrated-apix 1.63
+aretomo3-preprocess rename-ts --input frames --pattern 'S2-*.mdoc' --start 173 --dry-run
+aretomo3-preprocess rename-ts --input frames --pattern 'S2-*.mdoc' --start 173
+```
+
+> **Prefix must not contain `_`.** `analyse` derives the lamella label from the
+> first two `_`-separated parts of the mdoc name (`Position_10_2` -> `Position_10`).
+> `S2_Position_10_2` would give every series the label `S2_Position`;
+> `S2-Position_10_2` gives `S2-Position_10`.
+
+With several grids, `analyse` clusters lamellae **per grid** (stage coordinates
+are only comparable within one grid) and numbers lamellae globally:
+
+```bash
+aretomo3-preprocess analyse ... --n-lamellae 12 9    # one value per grid, ascending
+```
+
+`lamella_positions.csv` gains a trailing `grid` column. Saved lamella
+assignments are reused; use `--refit-lamellae -n <a> <b>` to re-cluster
+(this overwrites the saved assignments).
 
 ---
 
@@ -277,7 +315,7 @@ aretomo3-preprocess cryocare train \
 |---|---|---|
 | `check-gain-transform` | 0 *(optional)* | Test 4 gain orientations; outputs -RotGain/-FlipGain |
 | `validate-mdoc` | 1 | Check mdoc files; fix missing ExposureDose or too-short files |
-| `rename-ts` | 2 | Create ts-XXXX.mdoc symlinks from Position_*.mdoc |
+| `rename-ts` | 2 | Create ts-XXXX.mdoc symlinks from *.mdoc (`--pattern`, `--start`; one grid per run) |
 | `run-aretomo3 --cmd 0` | 3 | Batch motion correction + initial alignment |
 | `enrich` | 4 *(optional)* | Attach mdoc metadata (dose, stage pos, defocus) to .aln output |
 | `analyse` | 5 / 7 | Parse .aln outputs; QC plots and interactive HTML |
@@ -339,3 +377,11 @@ Test data lives at `/mnt/McQueen-002/sconnell/TEST-ARETOMO-PARSE/relion` and tes
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+## Environment variables
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CTFPLOTTER_QT_PLATFORM` | `offscreen` | Qt platform for IMOD `ctfplotter` in `ctf-handedness`. Set to `xcb` on hosts with no offscreen Qt plugin (needs a real `DISPLAY`). |
