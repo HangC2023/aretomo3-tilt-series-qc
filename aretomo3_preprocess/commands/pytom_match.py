@@ -128,35 +128,80 @@ def _resample_volume(src_path, dst_path, src_apix, target_apix, dry_run, imod_bi
     return True
 
 
-def _ensure_voxel_size(tomo, prefix, target_apix, staged_dir, dry_run, imod_bin_dir=None):
-    """Return a tomogram path guaranteed to be at target_apix, resampling
-    via IMOD binvol into staged_dir and caching the result there if the
-    volume as found isn't already at that voxel size (within
-    _APIX_MATCH_TOL). Returns None on failure (caller should skip the TS).
+def _resample_into_source_dir(src_vol, prefix, staged_dir, src_apix, target_apix,
+                              dry_run, imod_bin_dir=None):
+    """
+    Resample src_vol to target_apix via IMOD binvol and store the result NEXT TO
+    the source tomogram (the AreTomo3 directory: the durable project data that
+    RELION imports from), then symlink it into staged_dir (pytom's own,
+    disposable working directory). Returns the staged symlink path, or None on
+    failure.
 
-    Output is named '{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc' (not derived from
-    tomo's own filename) to match find_tomogram()'s expected
-    '{prefix}{vol_suffix}_Vol.mrc' pattern -- the same convention
-    pytom_ribo_auto.py's _stage_resampled_tomograms uses, so a staged_dir
-    from either path is interchangeable as --input with --vol-suffix
-    _resampled."""
+    Everything under the pytom output directory is meant to be temporary and
+    safe to delete; the resampled volume is RELION-facing data, so it must not
+    live only there.
+
+    Legacy: a regular (non-symlink) resampled file already in staged_dir from an
+    older run is moved to the AreTomo3 directory (same file system: instant) if
+    its voxel size matches and no copy exists there yet, then replaced by the
+    symlink. A regular file is never deleted.
+    """
+    import os
+    src_vol, staged_dir = Path(src_vol), Path(staged_dir)
+    staged_dir.mkdir(parents=True, exist_ok=True)
+    name = f'{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc'
+    home = src_vol.parent / name
+    link = staged_dir / name
+
+    if (link.is_file() and not link.is_symlink() and not home.exists()
+            and not dry_run):
+        legacy_apix = mrc_pixel_size(link)
+        if legacy_apix is not None and abs(legacy_apix - target_apix) <= _APIX_MATCH_TOL:
+            shutil.move(str(link), str(home))
+            print(f'  {prefix}: moved existing resampled volume into {home.parent}/')
+
+    if home.exists():
+        print(f'  {prefix}: already resampled, reusing {home} '
+              f'(delete to force regeneration)')
+    else:
+        if not dry_run and not os.access(home.parent, os.W_OK):
+            print(f'\nERROR: cannot write resampled volume next to the source '
+                  f'tomogram: {home.parent} is not writable')
+            return None
+        print(f'  {prefix}: {src_apix:.2f} -> {target_apix:.2f} A/px '
+              f'(resampling via IMOD binvol into {home.parent}/)')
+        if not _resample_volume(src_vol, home, src_apix, target_apix,
+                                dry_run, imod_bin_dir):
+            return None
+
+    if dry_run:
+        return link
+    if link.is_symlink():
+        link.unlink()
+    elif link.exists():
+        print(f'  WARNING: {link} is a regular file, not replacing it with a symlink')
+        return link
+    link.symlink_to(home.resolve())
+    return link
+
+
+def _ensure_voxel_size(tomo, prefix, target_apix, staged_dir, dry_run, imod_bin_dir=None):
+    """Return a tomogram path guaranteed to be at target_apix. If the volume as
+    found isn't already at that voxel size (within _APIX_MATCH_TOL) it is
+    resampled via IMOD binvol, stored next to the source tomogram (AreTomo3
+    directory) and symlinked into staged_dir -- see _resample_into_source_dir.
+    Returns the staged symlink, or None on failure (caller should skip the TS).
+
+    Output is named '{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc' to match
+    find_tomogram()'s expected '{prefix}{vol_suffix}_Vol.mrc' pattern -- the same
+    convention pytom_ribo_auto.py's _stage_resampled_tomograms uses."""
     if target_apix is None:
         return tomo
     actual_apix = mrc_pixel_size(tomo)
     if actual_apix is None or abs(actual_apix - target_apix) <= _APIX_MATCH_TOL:
         return tomo
-    staged_dir = Path(staged_dir)
-    staged_dir.mkdir(parents=True, exist_ok=True)
-    dst = staged_dir / f'{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc'
-    if dst.exists() and not dry_run:
-        print(f'  {prefix}: already resampled, reusing {dst} '
-              f'(delete to force regeneration)')
-        return dst
-    print(f'  {prefix}: {actual_apix:.2f} -> {target_apix:.2f} A/px '
-          f'(voxel size mismatch, resampling via IMOD binvol)')
-    if not _resample_volume(tomo, dst, actual_apix, target_apix, dry_run, imod_bin_dir):
-        return None
-    return dst
+    return _resample_into_source_dir(tomo, prefix, staged_dir, actual_apix,
+                                     target_apix, dry_run, imod_bin_dir)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

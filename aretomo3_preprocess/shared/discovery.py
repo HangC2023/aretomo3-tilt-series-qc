@@ -33,13 +33,16 @@ def find_volumes(in_dir, vol_suffix=None):
     else:
         vol_glob = 'ts-*_Vol.mrc'
 
+    # '_resampled' = derived volumes (pytom's IMOD-binvol output, stored next to
+    # the AreTomo3 tomograms): never a separate tomogram, unless asked for.
     vols = [v for v in sorted(in_dir.glob(vol_glob))
-            if '_EVN' not in v.name and '_ODD' not in v.name]
+            if '_EVN' not in v.name and '_ODD' not in v.name
+            and ('_resampled' not in v.name or vol_suffix == '_resampled')]
 
     if not vols and not vol_suffix:
         # Fallback: ts-*.mrc (older AreTomo3 output without _Vol suffix)
         vols = [v for v in sorted(in_dir.glob('ts-*.mrc'))
-                if not any(t in v.name for t in ('_EVN', '_ODD', '_CTF'))]
+                if not any(t in v.name for t in ('_EVN', '_ODD', '_CTF', '_resampled'))]
 
     def _prefix(v):
         name = v.stem

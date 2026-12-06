@@ -350,39 +350,36 @@ _RESAMPLED_SUFFIX = _pm._RESAMPLED_SUFFIX
 def _stage_resampled_tomograms(in_dir, staged_dir, vol_suffix, prefixes,
                                target_apix, dry_run, imod_bin_dir=None):
     """
-    Resample every selected TS's tomogram to target_apix via IMOD binvol,
-    and symlink the aux files (.aln/_CTF.txt/_TLT.txt) pytom-match's
+    Resample every selected TS's tomogram to target_apix via IMOD binvol, store
+    each result next to its source tomogram in the AreTomo3 directory (durable
+    project data, what RELION imports) and symlink it into staged_dir, which
+    is only pytom's disposable working directory. Also symlink the aux files (.aln/_CTF.txt/_TLT.txt) pytom-match's
     per-TS metadata reader needs alongside it in staged_dir. Returns the
     vol_suffix to use against staged_dir ('_resampled').
 
     binvol takes ~1-3 minutes per tomogram (antialiased, arbitrary-factor
     resample of a full volume, not a template-sized box), so this is by
-    far the most expensive step for a full batch -- results are cached in
-    staged_dir/ across re-runs (skipped if the resampled file already
-    exists) so a --reextract or interrupted-and-resumed run doesn't redo it.
+    far the most expensive step for a full batch -- results are cached
+    in the AreTomo3 directory across re-runs (skipped if the resampled file
+    already exists) so a --reextract or interrupted-and-resumed run doesn't redo it.
     """
     from tqdm import tqdm
 
     staged_dir.mkdir(parents=True, exist_ok=True)
     print(f'Converting {len(prefixes)} tomogram(s) to the optimal pixel size '
           f'({target_apix:.2f} A/px) via IMOD binvol, Lanczos-3 antialiased '
-          f'(~1-3 min each; cached in staged/ across re-runs)...')
+          f'(~1-3 min each; stored next to the source tomogram, symlinked into staged/)...')
 
     for prefix in tqdm(prefixes, desc='Resampling', unit='tomo'):
         src_vol = _pm.find_tomogram(in_dir, prefix, vol_suffix)
         if src_vol is None:
             tqdm.write(f'  WARNING: no volume for {prefix} -- skipping')
             continue
-        dst_vol = staged_dir / f'{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc'
-        if dst_vol.exists() and not dry_run:
-            tqdm.write(f'  {prefix}: already at {target_apix:.2f} A/px, skipping '
-                       f'(delete to force regeneration)')
-        else:
-            src_apix = _read_voxel_size(src_vol)
-            tqdm.write(f'  {prefix}: {src_apix:.2f} -> {target_apix:.2f} A/px (optimal)')
-            if not _resample_volume(src_vol, dst_vol, src_apix, target_apix,
-                                    dry_run, imod_bin_dir):
-                sys.exit(1)
+        src_apix = _read_voxel_size(src_vol)
+        if _pm._resample_into_source_dir(src_vol, prefix, staged_dir, src_apix,
+                                         target_apix, dry_run,
+                                         imod_bin_dir) is None:
+            sys.exit(1)
 
         for aux_suffix in ('.aln', '_CTF.txt', '_TLT.txt'):
             src_aux = in_dir / f'{prefix}{aux_suffix}'
