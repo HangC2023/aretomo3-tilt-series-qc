@@ -545,6 +545,35 @@ def _validate_ts(data, tlt_data, mdoc_data, mrc_path=None):
 # Global summary plot
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _median_alpha0(in_dir):
+    """
+    Median of the ``Alpha0`` column of AreTomo3's TiltSeries_Metrics.csv in
+    ``in_dir`` (AreTomo3's own per-TS alpha-offset estimate), or
+    ``(None, 0)`` when the file or column is missing. Returns
+    ``(median_deg, n_rows)``.
+
+    Not the same as the .aln ``AlphaOffset`` header (what the run actually
+    APPLIED: 0 for -TiltCor 0). For a --cmd 1 run done with a fixed
+    ``-TiltCor 1 <angle>`` every row just echoes that angle.
+    """
+    path = Path(in_dir) / 'TiltSeries_Metrics.csv'
+    try:
+        lines = [l for l in path.read_text(errors='replace').splitlines(keepends=True)
+                 if l.endswith('\n')]
+        rows = list(csv.DictReader(lines, skipinitialspace=True))
+    except OSError:
+        return None, 0
+    vals = []
+    for r in rows:
+        try:
+            vals.append(float(r['Alpha0']))
+        except (KeyError, TypeError, ValueError):
+            continue
+    if not vals:
+        return None, 0
+    return round(float(np.median(vals)), 2), len(vals)
+
+
 def plot_global_summary(all_ts, threshold, global_ranges, out_path, prev_ts=None):
     """
     Produce a 3×3 grid of histograms summarising all tilt series.
@@ -658,7 +687,7 @@ def plot_global_summary(all_ts, threshold, global_ranges, out_path, prev_ts=None
         _median_vline(ax, alpha_offset_list)
         ax.set_xlabel('AlphaOffset (°)')
         ax.set_ylabel('# Tilt series')
-        ax.set_title('Tilt Axis Correction (AlphaOffset)')
+        ax.set_title('AlphaOffset used in this run (.aln)')
         ax.legend(fontsize=10)
     else:
         _no_data(ax, 'No AlphaOffset data')
@@ -3095,9 +3124,15 @@ def run(args):
         return round(float(np.median(vals)), 2) if vals else None
 
     global_align_z_px = int(round(np.median(all_thicknesses))) if all_thicknesses else None
+    alpha0_median, alpha0_n = _median_alpha0(in_dir)
     global_suggested = {
         'rot_deg':          _gmed(all_rots),
+        # alpha_offset_deg = median .aln AlphaOffset = what this run APPLIED
+        # (0 for -TiltCor 0). alpha0_median_deg = median Alpha0 from
+        # TiltSeries_Metrics.csv = AreTomo3's own estimate.
         'alpha_offset_deg': _gmed(all_alphas),
+        'alpha0_median_deg': alpha0_median,
+        'alpha0_n':         alpha0_n,
         'align_z_px':       global_align_z_px,
         'align_z_nm':       (round(global_align_z_px * angpix_global / 10, 1)
                              if (global_align_z_px and angpix_global) else None),
@@ -3181,8 +3216,12 @@ def run(args):
         print(f'  Recommended AlignZ    : {global_suggested["align_z_px"]} px'
               f'{apx_note}  (use as --align-z for run002)')
     if global_suggested.get('alpha_offset_deg') is not None:
-        print(f'  Median AlphaOffset    : {global_suggested["alpha_offset_deg"]}°  '
-              f'(informational; AreTomo3 estimates this automatically)')
+        print(f'  AlphaOffset USED      : {global_suggested["alpha_offset_deg"]}°  '
+              f'(median .aln AlphaOffset = what this run applied; 0 means -TiltCor 0)')
+    if global_suggested.get('alpha0_median_deg') is not None:
+        print(f'  AlphaOffset ESTIMATED : {global_suggested["alpha0_median_deg"]}°  '
+              f'(median Alpha0 of {global_suggested["alpha0_n"]} TS in '
+              f'TiltSeries_Metrics.csv; use as --tilt-cor 1 <angle> for run002)')
     record_analysis_run('aretomo_analyse', str(out_dir))
     landing_path = write_landing_page(Path.cwd())
 
