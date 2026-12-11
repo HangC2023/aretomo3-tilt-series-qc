@@ -147,7 +147,10 @@ def _resample_into_source_dir(src_vol, prefix, staged_dir, src_apix, target_apix
     symlink. A regular file is never deleted.
     """
     import os
-    src_vol, staged_dir = Path(src_vol), Path(staged_dir)
+    # .resolve() before taking .parent: src_vol may itself be a symlink (e.g.
+    # a merged view over several AreTomo3 output dirs) whose own directory is
+    # disposable scaffolding, not the durable project dir this must land in.
+    src_vol, staged_dir = Path(src_vol).resolve(), Path(staged_dir)
     staged_dir.mkdir(parents=True, exist_ok=True)
     name = f'{prefix}{_RESAMPLED_SUFFIX}_Vol.mrc'
     home = src_vol.parent / name

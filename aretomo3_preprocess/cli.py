@@ -8,7 +8,7 @@ from aretomo3_preprocess.commands import (
     imod_mtffilter, topaz_denoise3d, topaz_train, deep_dewedge, deep_dewedge_mw,
     aln_edit, pytom_match, membrain_seg, slabify, simple_box_mask, gapstop_match,
     relion5_convert, easymode_seg, pytom_ribo_auto, project_summary,
-    ctf_handedness,
+    ctf_handedness, import_training_picks, cryolo_train, cryolo_predict,
 )
 
 # Groups shown on the top-level --help listing, purely a navigation aid --
@@ -30,6 +30,7 @@ _HELP_GROUPS = [
     ]),
     ('Particle Picking', [
         'pytom-match', 'pytom-ribo-auto', 'gapstop-match',
+        'import-training-picks', 'cryolo-train', 'cryolo-predict',
     ]),
     ('STA / RELION5 prep', [
         'membrain-seg', 'slabify', 'simple-box-mask', 'relion5-convert', 'easymode-seg',
@@ -62,6 +63,51 @@ def _print_grouped_help(ap, sub):
         for name in sorted(ungrouped):
             print(f'  {name:<24}{help_by_name.get(name, "")}')
     print(f"\nRun '{ap.prog} <command> --help' for command-specific options.")
+
+
+def _adapt_relion_external_argv(argv):
+    """Translate a RELION `relion.external` job's fixed calling convention
+    (`--o <jobdir>/ --subcommand <name> --some_param <value>... --j <n>
+    --pipeline_control <jobdir>/`) into this CLI's own interface (positional
+    subcommand, hyphenated flags, no --o/--j/--pipeline_control) in place, so
+    a job.star built for an aretomo3-preprocess subcommand actually runs when
+    executed for real via `relion_pipeliner --RunJobs` (not just when
+    hand-assembled to look like one). Only touches argv when --subcommand is
+    present, so a normal (non-RELION) invocation is never affected.
+
+    Returns the `--pipeline_control` job directory (where RELION expects a
+    RELION_JOB_EXIT_SUCCESS/_FAILURE marker on completion), or None if this
+    wasn't a RELION-style invocation.
+    """
+    if '--subcommand' not in argv:
+        return None
+    i = argv.index('--subcommand')
+    subcommand = argv[i + 1]
+    del argv[i:i + 2]
+
+    rest = argv[1:]
+    out = [argv[0], subcommand]
+    pipeline_control = None
+    j = 0
+    while j < len(rest):
+        tok = rest[j]
+        if tok == '--o':
+            out += ['--output', rest[j + 1]]
+            j += 2
+            continue
+        if tok == '--j':
+            j += 2  # RELION's own thread-count flag; not used by this CLI
+            continue
+        if tok == '--pipeline_control':
+            pipeline_control = rest[j + 1]  # marker-file dir; not a CLI flag
+            j += 2
+            continue
+        if tok.startswith('--') and '_' in tok:
+            tok = '--' + tok[2:].replace('_', '-')
+        out.append(tok)
+        j += 1
+    argv[:] = out
+    return pipeline_control
 
 
 def main():
@@ -100,6 +146,11 @@ def main():
     pytom_ribo_auto.add_parser(sub)
     project_summary.add_parser(sub)
     ctf_handedness.add_parser(sub)
+    import_training_picks.add_parser(sub)
+    cryolo_train.add_parser(sub)
+    cryolo_predict.add_parser(sub)
+
+    pipeline_control = _adapt_relion_external_argv(sys.argv)
 
     # No command given at all, or top-level -h/--help (as opposed to
     # `<command> --help`, which argparse already routes to that command's
@@ -117,4 +168,30 @@ def main():
     if args.command is None:
         _print_grouped_help(ap, sub)
         sys.exit(2)
-    args.func(args)
+
+    if pipeline_control is None:
+        args.func(args)
+        return
+
+    # Running as a RELION External job: RELION's pipeliner polls
+    # `pipeline_control` forever for one of these two marker files, so they
+    # must be written on every exit path (success, our own error, or an
+    # exception from the subcommand) -- never let this function raise past
+    # here, or the job hangs "Running" indefinitely with no diagnosis.
+    import pathlib
+    import traceback
+    marker_dir = pathlib.Path(pipeline_control)
+    try:
+        args.func(args)
+    except SystemExit as exc:
+        if exc.code in (None, 0):
+            (marker_dir / 'RELION_JOB_EXIT_SUCCESS').touch()
+        else:
+            (marker_dir / 'RELION_JOB_EXIT_FAILURE').touch()
+        raise
+    except Exception:
+        traceback.print_exc()
+        (marker_dir / 'RELION_JOB_EXIT_FAILURE').touch()
+        sys.exit(1)
+    else:
+        (marker_dir / 'RELION_JOB_EXIT_SUCCESS').touch()
